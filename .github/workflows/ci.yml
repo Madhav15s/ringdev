@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    name: ring buffer unit tests (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # Newer runner kernels use 32 bits of mmap randomness, which older
+      # ASan runtimes cannot handle.
+      - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - run: make unit
+
+  vmtest:
+    name: module tests in a QEMU VM (Ubuntu generic kernel)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kernel, headers, QEMU, busybox
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential gcc-multilib linux-image-generic linux-headers-generic \
+            qemu-system-x86 busybox-static cpio kmod sparse
+      - name: Build (W=1 + sparse) and run the suite in the VM
+        # root: /boot/vmlinuz-* is mode 0600 and the initramfs needs mknod.
+        # KVER pins the Ubuntu generic kernel, not the runner's own Azure kernel.
+        run: |
+          KVER=$(ls /lib/modules | grep -- '-generic$' | sort -V | tail -n 1)
+          echo "testing against $KVER"
+          sudo env KVER="$KVER" SPARSE=1 OUT="$RUNNER_TEMP/ringdev" VM_TIMEOUT=1800 \
+            bash scripts/vmtest.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-log
+          path: ${{ runner.temp }}/ringdev/*.log
